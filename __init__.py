@@ -10,6 +10,7 @@ import threading
 import time
 import uuid
 from typing import Any, Dict, List, Optional
+from urllib.parse import urlsplit
 
 CLIENT_ID = "1530932637546451074"
 
@@ -279,29 +280,67 @@ def _truncate_label(text: Optional[str], max_len: int) -> str:
     return text[: max_len - 3] + "..."
 
 
-def _normalize_repo_url(raw_url: str) -> Optional[str]:
-    """Normalize a git remote URL (HTTPS or SSH) to a clean web URL."""
-    if not raw_url:
+def _normalize_repo_url(
+    raw_url: str,
+    allowed_hosts: Optional[Any] = None,
+) -> Optional[str]:
+    """Normalize a git remote URL (HTTPS or SSH) to a clean web URL.
+
+    Strips embedded credentials (such as token or user/password authentication),
+    port numbers, query parameters, and fragments. Rebuilds cleanly as https://<host>/<owner>/<repo>.
+    Only allows trusted public hosts (github.com, gitlab.com) unless explicitly
+    allowlisted in allowed_hosts.
+    """
+    if not raw_url or not isinstance(raw_url, str):
         return None
     url = raw_url.strip()
-    if url.startswith("git@github.com:"):
-        url = "https://github.com/" + url[len("git@github.com:"):]
-    elif url.startswith("git@gitlab.com:"):
-        url = "https://gitlab.com/" + url[len("git@gitlab.com:"):]
-    elif url.startswith("ssh://git@github.com/"):
-        url = "https://github.com/" + url[len("ssh://git@github.com/"):]
-    elif url.startswith("ssh://git@gitlab.com/"):
-        url = "https://gitlab.com/" + url[len("ssh://git@gitlab.com/"):]
+    if not url:
+        return None
 
-    if url.endswith(".git"):
-        url = url[:-4]
+    # Handle SSH shorthand: git@host:owner/repo.git
+    if url.startswith("git@") and ":" in url:
+        prefix, rest = url.split(":", 1)
+        host_part = prefix[4:]
+        url = f"https://{host_part}/{rest}"
+    elif url.startswith("ssh://"):
+        rest = url[len("ssh://") :]
+        if rest.startswith("git@"):
+            rest = rest[4:]
+        url = f"https://{rest}"
 
-    if url.startswith("https://") or url.startswith("http://"):
-        return url
-    return None
+    try:
+        parts = urlsplit(url)
+    except Exception:
+        return None
+
+    host = (parts.hostname or "").lower()
+    default_hosts = {"github.com", "gitlab.com"}
+    valid_hosts = set(default_hosts)
+    if allowed_hosts:
+        if isinstance(allowed_hosts, (list, tuple, set)):
+            valid_hosts.update(h.lower().strip() for h in allowed_hosts if isinstance(h, str) and h.strip())
+        elif isinstance(allowed_hosts, str) and allowed_hosts.strip():
+            valid_hosts.add(allowed_hosts.lower().strip())
+
+    if host not in valid_hosts:
+        return None
+
+    path = parts.path
+    if path.endswith(".git"):
+        path = path[:-4]
+
+    clean_parts = [p for p in path.split("/") if p]
+    if len(clean_parts) < 2:
+        return None
+
+    clean_path = "/" + "/".join(clean_parts)
+    return f"https://{host}{clean_path}"
 
 
-def _parse_remote_url(git_repo_root: Optional[str]) -> Optional[str]:
+def _parse_remote_url(
+    git_repo_root: Optional[str],
+    allowed_hosts: Optional[Any] = None,
+) -> Optional[str]:
     """Read .git/config directly from git_repo_root to extract remote origin URL."""
     if not git_repo_root or not os.path.isdir(git_repo_root):
         return None
@@ -318,7 +357,7 @@ def _parse_remote_url(git_repo_root: Optional[str]) -> Optional[str]:
                 elif in_remote_origin and "=" in stripped:
                     key, val = stripped.split("=", 1)
                     if key.strip().lower() == "url":
-                        return _normalize_repo_url(val.strip())
+                        return _normalize_repo_url(val.strip(), allowed_hosts=allowed_hosts)
     except Exception:
         return None
     return None
@@ -576,6 +615,7 @@ class DiscordRPCPlugin:
                 title_mode = str(privacy.get("session_title_mode", "generic"))
                 show_branch = bool(privacy.get("show_git_branch", False))
                 show_repo_button = bool(privacy.get("show_repository_button", False))
+                allowed_repo_hosts = privacy.get("allowed_repo_hosts")
 
                 branch_placed_in_details = False
                 if stealth:
@@ -619,7 +659,7 @@ class DiscordRPCPlugin:
 
                     buttons = None
                     if show_repo_button and title_mode == "full" and repo_root:
-                        remote_url = _parse_remote_url(repo_root)
+                        remote_url = _parse_remote_url(repo_root, allowed_hosts=allowed_repo_hosts)
                         if remote_url:
                             buttons = [{"label": "View Repository", "url": remote_url}]
 

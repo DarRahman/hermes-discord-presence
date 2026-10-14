@@ -518,12 +518,31 @@ def test_generic_mode_retains_active_session_when_tool_runs(plugin, monkeypatch)
 
 
 def test_normalize_repo_url(plugin):
-    """Normalize HTTPS and SSH git remote URLs to clean web links."""
+    """Normalize HTTPS and SSH git remote URLs to clean web links,
+    stripping credentials, tokens, ports, query params, and untrusted hosts."""
+    # Standard clean HTTPS and SSH
     assert plugin._normalize_repo_url("https://github.com/DarRahman/hermes-discord-presence.git") == "https://github.com/DarRahman/hermes-discord-presence"
     assert plugin._normalize_repo_url("git@github.com:DarRahman/hermes-discord-presence.git") == "https://github.com/DarRahman/hermes-discord-presence"
     assert plugin._normalize_repo_url("git@gitlab.com:org/repo.git") == "https://gitlab.com/org/repo"
     assert plugin._normalize_repo_url("ssh://git@github.com/org/repo.git") == "https://github.com/org/repo"
     assert plugin._normalize_repo_url("https://github.com/org/repo") == "https://github.com/org/repo"
+
+    # Token and basic auth credential stripping (Teknium review requirement)
+    assert plugin._normalize_repo_url("https://user:ghp_x@github.com/o/r.git") == "https://github.com/o/r"
+    assert plugin._normalize_repo_url("https://user:ghp_abc123@github.com/owner/project.git") == "https://github.com/owner/project"
+    assert plugin._normalize_repo_url("https://user:ghp_x@github.com:443/o/r.git") == "https://github.com/o/r"
+    assert plugin._normalize_repo_url("http://github.com/org/repo.git") == "https://github.com/org/repo"
+    assert plugin._normalize_repo_url("https://github.com/org/repo.git?token=secret#fragment") == "https://github.com/org/repo"
+
+    # Untrusted / self-hosted git domains rejected by default
+    assert plugin._normalize_repo_url("https://evil.com/o/r.git") is None
+    assert plugin._normalize_repo_url("https://user:pass@internal-git.corp.net/team/repo.git") is None
+
+    # Config allowlisted hosts
+    assert plugin._normalize_repo_url("https://internal-git.corp.net/team/repo.git", allowed_hosts=["internal-git.corp.net"]) == "https://internal-git.corp.net/team/repo"
+
+    # Edge cases
+    assert plugin._normalize_repo_url("https://github.com/") is None
     assert plugin._normalize_repo_url("") is None
     assert plugin._normalize_repo_url(None) is None
 
@@ -633,6 +652,22 @@ def test_repository_button_respects_title_mode_and_toggles(plugin, monkeypatch, 
         show_repository_button=True,
     )
     assert payload_local.get("buttons") is None
+
+    # 7. Token in git remote -> Token is stripped before publishing button URL
+    token_dir = tmp_path / "token_repo"
+    (token_dir / ".git").mkdir(parents=True)
+    (token_dir / ".git" / "config").write_text(
+        '[remote "origin"]\n\turl = https://user:ghp_secrettoken@github.com/DarRahman/token-repo.git\n'
+    )
+    payload_token = _publish_status(
+        plugin,
+        monkeypatch,
+        "Active",
+        session_details={"git_repo_root": str(token_dir)},
+        session_title_mode="full",
+        show_repository_button=True,
+    )
+    assert payload_token.get("buttons") == [{"label": "View Repository", "url": "https://github.com/DarRahman/token-repo"}]
 
 
 def test_find_git_repo_root_and_read_branch(plugin, tmp_path):
