@@ -95,6 +95,25 @@ _CONFIG_CACHE: Dict[str, Any] = {}
 _CONFIG_MTIME: float = 0.0
 
 
+def _read_yaml(path: str) -> Any:
+    """Load a YAML file, preferring PyYAML and falling back to ruamel.yaml.
+
+    Hermes' runtime ships ruamel.yaml but not always PyYAML, so support both to
+    avoid silently returning an empty config (and falling back to the hardcoded
+    default client ID) when only ruamel is installed.
+    """
+    try:
+        import yaml  # PyYAML
+    except ImportError:
+        from ruamel.yaml import YAML as _RuamelYAML
+
+        loader = _RuamelYAML(typ="safe")
+        with open(path, "r", encoding="utf-8") as f:
+            return loader.load(f)
+    with open(path, "r", encoding="utf-8") as f:
+        return yaml.safe_load(f)
+
+
 def _load_config() -> Dict[str, Any]:
     """Load configuration from plugin directory with automatic reload on change."""
     global _CONFIG_CACHE, _CONFIG_MTIME
@@ -103,13 +122,10 @@ def _load_config() -> Dict[str, Any]:
         try:
             mtime = os.path.getmtime(cfg_path)
             if mtime != _CONFIG_MTIME:
-                import yaml
-
-                with open(cfg_path, "r", encoding="utf-8") as f:
-                    data = yaml.safe_load(f)
-                    if isinstance(data, dict):
-                        _CONFIG_CACHE = data
-                        _CONFIG_MTIME = mtime
+                data = _read_yaml(cfg_path)
+                if isinstance(data, dict):
+                    _CONFIG_CACHE = data
+                    _CONFIG_MTIME = mtime
             return _CONFIG_CACHE
         except Exception:
             pass
@@ -418,7 +434,7 @@ class DiscordRPCPlugin:
         self.current_status = "Active"
         self.status_hold_until = 0.0
         self.last_state_key: Optional[str] = None
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self.token = uuid.uuid4().hex[:12]
         self.last_activity = time.time()
         self.owns_presence = False
@@ -594,6 +610,18 @@ class DiscordRPCPlugin:
         """Push latest state and presence payload to Discord RPC."""
         with self._lock:
             self.config = _load_config()
+            # Refresh startup-critical fields so live config edits take effect.
+            # These are read once in __init__ and never updated otherwise.
+            new_client_id = str(self.config.get("discord_client_id") or CLIENT_ID)
+            new_presence = self.config.get("presence") or {}
+            new_large_image = str(new_presence.get("large_image") or "hermes_logo")
+            new_large_text = str(new_presence.get("large_text") or "Hermes Agent")
+            if new_client_id != self.client_id:
+                self.disconnect()  # RLock is re-entrant
+                self.client_id = new_client_id
+                self.start_time = time.time()
+            self.large_image = new_large_image
+            self.large_text_template = new_large_text
             now = time.time()
             if now >= self.status_hold_until and self.current_status not in ("Active", "Idle"):
                 self.current_status = "Active"
@@ -680,7 +708,7 @@ class DiscordRPCPlugin:
                 large_text = _safe_truncate(large_text, 120)
 
                 buttons_key = buttons[0]["url"] if buttons else ""
-                state_key = f"{details_str}|{state_str}|{large_text}|{self.current_status}|{buttons_key}"
+                state_key = f"{details_str}|{state_str}|{large_text}|{self.current_status}|{buttons_key}|{self.large_image}"
                 if self._claim_slot() and (
                     state_key != self.last_state_key or self.took_over
                 ):
