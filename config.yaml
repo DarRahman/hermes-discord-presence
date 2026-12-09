@@ -1,14 +1,14 @@
-discord_client_id: "1530932637546451074"
+discord_client_id: "1579493577342451772"
 update_interval: 3.0
 hold_duration: 15.0
 
 presence:
-  large_image: "hermes_logo"
+  large_image: "hero"
   large_text: "Hermes Agent"
 
 privacy:
   session_title_mode: "generic"
-  hide_model: false
+  hide_model: true
   hide_tokens: false
   hide_tool_status: false
   stealth_mode: false
