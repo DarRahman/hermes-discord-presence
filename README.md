@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/DarRahman/hermes-discord-presence/actions/workflows/validate.yml/badge.svg)](https://github.com/DarRahman/hermes-discord-presence/actions/workflows/validate.yml)
 [![Official Hermes Catalog](https://img.shields.io/badge/hermes--catalog-official-blueviolet)](https://hermes-agent.nousresearch.com/docs/plugins/hermes-discord-rpc)
-[![Plugin Version](https://img.shields.io/badge/version-v1.3.0-orange)](plugin.yaml)
+[![Plugin Version](https://img.shields.io/badge/version-v1.3.1-orange)](plugin.yaml)
 [![Python Version](https://img.shields.io/badge/python-3.10%2B-blue)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -166,6 +166,7 @@ Contributions are welcome. Please open an issue or submit a pull request:
 - **Marc Ocampo** ([@marcxxv](https://github.com/marcxxv)) - Collaborator
 - **Hari** ([@Mr-Neutr0n](https://github.com/Mr-Neutr0n))
 - **vergiLgood1** ([@vergiLgood1](https://github.com/vergiLgood1))
+- **Tristan** ([@for-tristan](https://github.com/for-tristan))
 
 ---
 
