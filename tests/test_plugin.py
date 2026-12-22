@@ -1060,3 +1060,102 @@ def test_herdr_focus_falls_back_when_nothing_is_focused(plugin, monkeypatch):
 
     monkeypatch.setattr(plugin, "_herdr_call", lambda *a, **k: None)
     assert plugin._herdr_focus() is None
+
+
+# --------------------------------------------------------------------------
+# config loading: YAML fallback, live reload, malformed entries
+# --------------------------------------------------------------------------
+
+
+def test_read_yaml_falls_back_to_ruamel_without_pyyaml(plugin, monkeypatch, tmp_path):
+    """Without PyYAML the config must still load via ruamel.yaml's safe loader.
+
+    Regression test: the Hermes runtime ships ruamel.yaml but not PyYAML, and
+    the old ``import yaml`` used to fail inside ``_load_config``'s blanket
+    except, silently leaving the plugin on the hardcoded default client ID
+    instead of the user's ``config.yaml``. ruamel.yaml is a dev requirement
+    so CI exercises the fallback path too.
+    """
+    monkeypatch.setitem(sys.modules, "yaml", None)
+
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text(
+        "discord_client_id: \"1234567890123456789\"\n"
+        "update_interval: 3.0\n"
+        "presence:\n"
+        "  large_image: hero\n"
+        "  large_text: Hermes Agent\n",
+        encoding="utf-8",
+    )
+
+    data = plugin._read_yaml(str(cfg))
+
+    assert data == {
+        "discord_client_id": "1234567890123456789",
+        "update_interval": 3.0,
+        "presence": {"large_image": "hero", "large_text": "Hermes Agent"},
+    }
+
+
+@pytest.mark.parametrize("bad_presence", [None, "just-a-string", ["large_image"], 42])
+def test_malformed_presence_entry_keeps_the_loop_alive(plugin, monkeypatch, bad_presence):
+    """A malformed ``presence:`` value must degrade to defaults, not raise.
+
+    ``update_presence()`` refreshes the config before its try: block and runs
+    in the polling thread started by ``register()``, so ``"oops".get(...)``
+    would kill presence updates until the next restart.
+    """
+    config = {}
+    monkeypatch.setattr(plugin, "_load_config", lambda: config)
+    monkeypatch.setattr(plugin.DiscordRPCPlugin, "connect", lambda self: False)
+
+    instance = plugin.DiscordRPCPlugin()  # boots on a sane config
+    config["presence"] = bad_presence  # ...which then gets corrupted
+
+    instance.update_presence()  # must not raise
+
+    assert instance.large_image == "hermes_logo"
+    assert instance.large_text_template == "Hermes Agent"
+
+
+def test_client_id_edit_reconnects_with_the_new_app(plugin, monkeypatch):
+    """A live ``discord_client_id`` edit must reconnect rather than keep the old app.
+
+    The client id is baked into the RPC handshake, so without a reconnect the
+    plugin would keep publishing under the old Discord application until
+    restart.
+    """
+    config = {
+        "discord_client_id": "111111111111111111",
+        "presence": {"large_image": "hermes_logo", "large_text": "Hermes Agent"},
+    }
+    monkeypatch.setattr(plugin, "_load_config", lambda: config)
+    monkeypatch.setattr(
+        plugin.DiscordRPCPlugin,
+        "get_active_session_details",
+        lambda self: {"title": "Secret Project", "model": "model-x", "total_tokens": 4242},
+    )
+    # Keep the singleton's background polling thread (started by register())
+    # out of the recorded connect/disconnect events.
+    monkeypatch.setattr(plugin._plugin_instance, "update_presence", lambda: None)
+
+    events = []
+    monkeypatch.setattr(plugin.DiscordRPCPlugin, "disconnect", lambda self: events.append("disconnect"))
+    monkeypatch.setattr(plugin.DiscordRPCPlugin, "connect", lambda self: events.append("connect") or True)
+
+    instance = plugin.DiscordRPCPlugin()
+    instance.rpc = _CapturingRPC()
+    instance.is_connected = True
+    instance.update_presence()
+
+    assert instance.client_id == "111111111111111111"
+    assert events == ["connect"]
+    assert instance.rpc.updates, "first tick did not publish"
+
+    config["discord_client_id"] = "222222222222222222"
+    config["presence"]["large_text"] = "Renamed Agent"
+    instance.update_presence()
+
+    assert instance.client_id == "222222222222222222"
+    assert events == ["connect", "disconnect", "connect"]
+    assert "Renamed Agent" in instance.rpc.updates[-1]["large_text"]
