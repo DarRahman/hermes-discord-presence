@@ -613,7 +613,13 @@ class DiscordRPCPlugin:
             # Refresh startup-critical fields so live config edits take effect.
             # These are read once in __init__ and never updated otherwise.
             new_client_id = str(self.config.get("discord_client_id") or CLIENT_ID)
-            new_presence = self.config.get("presence") or {}
+            # A malformed ``presence:`` entry must degrade to the defaults
+            # instead of raising: this runs before the try: block below, and
+            # the polling thread started by register() would die on the first
+            # AttributeError.
+            new_presence = self.config.get("presence")
+            if not isinstance(new_presence, dict):
+                new_presence = {}
             new_large_image = str(new_presence.get("large_image") or "hermes_logo")
             new_large_text = str(new_presence.get("large_text") or "Hermes Agent")
             if new_client_id != self.client_id:
